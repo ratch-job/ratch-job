@@ -47,6 +47,7 @@ pub fn v1_api_config(config: &mut ServiceConfig) {
             .service(web::resource("/job/create").route(web::post().to(job_api::create_job)))
             .service(web::resource("/job/update").route(web::post().to(job_api::update_job)))
             .service(web::resource("/job/remove").route(web::post().to(job_api::remove_job)))
+            .service(web::resource("/job/trigger").route(web::post().to(job_api::trigger_job)))
             .service(web::resource("/job/info").route(web::get().to(job_api::get_job_info)))
             .service(web::resource("/job/list").route(web::get().to(job_api::query_job_list)))
             .service(web::resource("/job/export").route(web::get().to(job_api::export_jobs)))

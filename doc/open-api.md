@@ -606,6 +606,25 @@ curl -X GET "http://127.0.0.1:8725/ratch/v1/app/list"
 
 ---
 
+## 12. 立即执行任务
+
+**接口地址：** `POST /ratch/v1/job/trigger`
+
+请求体包含任务 `id`（正整数），可选 `triggerParam` 覆盖本次派发参数。不传时使用任务保存的参数。暂停的任务可以立即执行，不会恢复定时计划；手动执行失败不重试。
+
+此接口需要 `Authorization: Bearer <token>`，使用服务端配置 `RATCH_OPENAPI_TRIGGER_TOKEN`。未配置或令牌不匹配时返回 `401`。该令牌可触发本调度中心的任务，不应发给浏览器或执行器；调度管理端口应仅在受信网络开放。其他 Open API 的访问控制不变。
+
+```sh
+curl -X POST 'http://127.0.0.1:8725/ratch/v1/job/trigger' \
+  -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer ${RATCH_OPENAPI_TRIGGER_TOKEN}" \
+  -d '{"id":2,"triggerParam":"this run only"}'
+```
+
+`202` 表示已接受派发，不表示执行成功，可在任务历史中查看结果。非法 ID 返回 `400`，任务不存在返回 `404`，派发不可用返回 `503`。
+
+---
+
 ## 错误码说明
 
 - `200`: 成功

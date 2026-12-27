@@ -1,5 +1,6 @@
 use crate::job::model::job::{JobKey, JobTaskLogQueryParam};
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Debug, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -85,4 +86,11 @@ impl JobKeyQueryRequest {
 
         Some(JobKey::new(&namespace, &app_name, &job_key))
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TriggerJobRequest {
+    pub id: u64,
+    pub trigger_param: Option<Arc<String>>,
 }

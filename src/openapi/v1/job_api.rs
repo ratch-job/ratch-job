@@ -1,23 +1,26 @@
-use crate::common::constant::SEQ_JOB_ID;
-use crate::common::datetime_utils::now_millis;
+use crate::common::constant::{EMPTY_ARC_STR, SEQ_JOB_ID};
+use crate::common::datetime_utils::{now_millis, now_second_u32};
 use crate::common::model::{ApiResult, PageResult};
 use crate::common::share_data::ShareData;
 use crate::console::model::job::JobQueryListRequest;
-use crate::console::v1::ERROR_CODE_SYSTEM_ERROR;
+use crate::console::v1::{ERROR_CODE_NO_PERMISSION, ERROR_CODE_SYSTEM_ERROR};
 use crate::job::model::actor_model::{
     JobManagerRaftReq, JobManagerRaftResult, JobManagerReq, JobManagerResult,
 };
 use crate::job::model::job::{JobKey, JobParam};
 use crate::openapi::v1::model::job_model::{
-    JobKeyQueryRequest, JobTaskHistoryRequest, JobTaskListRequest,
+    JobKeyQueryRequest, JobTaskHistoryRequest, JobTaskListRequest, TriggerJobRequest,
 };
 use crate::openapi::xxljob::model::XxlApiResult;
 use crate::raft::store::{ClientRequest, ClientResponse};
 use crate::schedule::model::actor_model::{ScheduleManagerReq, ScheduleManagerResult};
 use crate::sequence::{SequenceRequest, SequenceResult};
+use crate::task::model::actor_model::{TaskManagerReq, TriggerItem};
+use actix_web::http::header;
 use actix_web::web::Data;
-use actix_web::{web, HttpResponse, Responder};
+use actix_web::{web, HttpRequest, HttpResponse, Responder};
 use std::sync::Arc;
+use subtle::ConstantTimeEq;
 
 async fn do_create_job(
     share_data: Data<Arc<ShareData>>,
@@ -205,6 +208,79 @@ pub(crate) async fn remove_job(
                 Some(error_msg),
             ))
         }
+    }
+}
+
+pub(crate) async fn trigger_job(
+    request: HttpRequest,
+    share_data: Data<Arc<ShareData>>,
+    web::Json(param): web::Json<TriggerJobRequest>,
+) -> HttpResponse {
+    let authorized = share_data
+        .app_config
+        .openapi_trigger_token
+        .as_ref()
+        .is_some_and(|expected| {
+            request
+                .headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.split_once(' '))
+                .is_some_and(|(scheme, token)| {
+                    scheme.eq_ignore_ascii_case("Bearer")
+                        && bool::from(token.as_bytes().ct_eq(expected.as_bytes()))
+                })
+        });
+    if !authorized {
+        return HttpResponse::Unauthorized()
+            .insert_header((header::WWW_AUTHENTICATE, "Bearer"))
+            .json(ApiResult::<()>::error(
+                ERROR_CODE_NO_PERMISSION.to_string(),
+                Some("invalid trigger credentials".to_string()),
+            ));
+    }
+    if param.id == 0 {
+        return HttpResponse::BadRequest().json(ApiResult::<()>::error(
+            "INVALID_JOB_ID".to_string(),
+            Some("job id must be positive".to_string()),
+        ));
+    }
+
+    let unavailable = || {
+        HttpResponse::ServiceUnavailable().json(ApiResult::<()>::error(
+            ERROR_CODE_SYSTEM_ERROR.to_string(),
+            Some("manual dispatch is unavailable".to_string()),
+        ))
+    };
+    let job = match share_data
+        .job_manager
+        .send(JobManagerReq::GetJob(param.id))
+        .await
+    {
+        Ok(Ok(JobManagerResult::JobInfo(Some(job)))) => job,
+        Ok(Ok(JobManagerResult::JobInfo(None))) => {
+            return HttpResponse::NotFound().json(ApiResult::<()>::error(
+                "JOB_NOT_FOUND".to_string(),
+                Some("job not found".to_string()),
+            ));
+        }
+        _ => return unavailable(),
+    };
+
+    let item = TriggerItem::new_with_user(
+        now_second_u32(),
+        job,
+        EMPTY_ARC_STR.clone(),
+        Arc::new("openapi".to_string()),
+        param.trigger_param,
+    );
+    match share_data
+        .task_manager
+        .send(TaskManagerReq::TriggerTaskList(vec![item]))
+        .await
+    {
+        Ok(Ok(_)) => HttpResponse::Accepted().json(ApiResult::success(Some(()))),
+        _ => unavailable(),
     }
 }
 

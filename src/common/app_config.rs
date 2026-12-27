@@ -1,5 +1,6 @@
 use crate::common::constant;
 use crate::common::string_utils::StringUtils;
+use actix_web::http::header::HeaderValue;
 use std::sync::Arc;
 
 const DEFAULT_DB_PATH: &str = "ratch_db";
@@ -10,6 +11,7 @@ pub struct AppConfig {
     pub http_api_port: u16,
     pub xxl_job_prefix_path: String,
     pub xxl_default_access_token: String,
+    pub openapi_trigger_token: Option<HeaderValue>,
     pub app_instance_health_timeout: u32,
     pub http_console_port: u16,
     pub http_workers: Option<usize>,
@@ -44,6 +46,14 @@ impl AppConfig {
         let xxl_job_prefix_path = Self::get_xxl_job_prefix_path();
         let xxl_default_access_token =
             std::env::var("RATCH_XXL_DEFAULT_ACCESS_TOKEN").unwrap_or("default_token".to_string());
+        let openapi_trigger_token = std::env::var("RATCH_OPENAPI_TRIGGER_TOKEN")
+            .ok()
+            .filter(|token| !token.trim().is_empty())
+            .and_then(|token| HeaderValue::from_str(&token).ok())
+            .map(|mut token| {
+                token.set_sensitive(true);
+                token
+            });
         let http_api_port = std::env::var("RATCH_HTTP_API_PORT")
             .unwrap_or_default()
             .parse()
@@ -148,6 +158,7 @@ impl AppConfig {
             http_api_port,
             xxl_job_prefix_path,
             xxl_default_access_token,
+            openapi_trigger_token,
             app_instance_health_timeout,
             http_console_port,
             http_workers,
