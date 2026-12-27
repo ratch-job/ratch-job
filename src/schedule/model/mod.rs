@@ -21,7 +21,7 @@ pub struct JobRunState {
     pub next_trigger_time: u32,
     pub last_finish_time: u32,
     pub next_active: bool,
-    pub version: u32,
+    pub version: u64,
     pub route_value: u32,
     pub source_job: Arc<JobInfo>,
     /// 已标记下次触发任务
@@ -79,13 +79,6 @@ impl JobRunState {
             self.delay_second = source_job.delay_second;
         }
         self.source_job = source_job;
-        if change_schedule {
-            if self.version == u32::MAX {
-                self.version = 0;
-            } else {
-                self.version += 1;
-            }
-        }
         change_schedule
     }
 
@@ -129,11 +122,11 @@ impl JobRunState {
 pub struct TriggerInfo {
     pub job_id: u64,
     pub trigger_time: u32,
-    pub version: u32,
+    pub version: u64,
 }
 
 impl TriggerInfo {
-    pub fn new(job_id: u64, trigger_time: u32, version: u32) -> Self {
+    pub fn new(job_id: u64, trigger_time: u32, version: u64) -> Self {
         TriggerInfo {
             job_id,
             trigger_time,

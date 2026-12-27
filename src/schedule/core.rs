@@ -40,6 +40,7 @@ use std::sync::Arc;
 #[bean(inject)]
 pub struct ScheduleManager {
     job_run_state: HashMap<u64, JobRunState>,
+    schedule_version: u64,
     finish_mark_group: FinishMarkGroup,
     active_time_set: TimeoutSet<TriggerInfo>,
     fixed_offset: FixedOffset,
@@ -96,6 +97,7 @@ impl ScheduleManager {
         };
         ScheduleManager {
             job_run_state: HashMap::new(),
+            schedule_version: 0,
             active_time_set: TimeoutSet::new(),
             finish_mark_group: FinishMarkGroup::new(),
             fixed_offset,
@@ -117,7 +119,7 @@ impl ScheduleManager {
         }
     }
 
-    fn active_job(&mut self, job_id: u64, time: u32, version: u32) {
+    fn active_job(&mut self, job_id: u64, time: u32, version: u64) {
         // 前期如果不是leader节点，则不执行调度任务
         if !self.local_is_master || time == 0 {
             return;
@@ -152,6 +154,8 @@ impl ScheduleManager {
         if let Some(job_run_state) = self.job_run_state.get_mut(&job_id) {
             let change_schedule = job_run_state.update_job(job_info);
             if change_schedule {
+                self.schedule_version += 1;
+                job_run_state.version = self.schedule_version;
                 let now_second = now_second_u32();
                 let reset_time = if job_run_state.pre_trigger_time == now_second {
                     //从下一秒开始
@@ -171,6 +175,8 @@ impl ScheduleManager {
             }
         } else {
             let mut job_run_state = JobRunState::new(job_info);
+            self.schedule_version += 1;
+            job_run_state.version = self.schedule_version;
             if let Some(now_datetime) = get_datetime_by_second(now_second_u32(), &self.fixed_offset)
             {
                 let next_trigger_time = job_run_state.calculate_first_trigger_time(&now_datetime);
@@ -657,7 +663,7 @@ impl ScheduleManager {
             std::cmp::max(self.last_trigger_time, self.app_start_second),
             now - 1,
         );
-        let mut active_jobs: Vec<(u64, u32, u32)> = Vec::new();
+        let mut active_jobs: Vec<(u64, u32, u64)> = Vec::new();
         let mut delay_job_ids = HashSet::new();
         let now_datetime_option = if let Some(now_datetime) =
             get_datetime_by_second(start_second, &self.fixed_offset)
@@ -714,11 +720,8 @@ impl ScheduleManager {
             for job_id in &delay_job_ids {
                 if !running_jobs.contains(job_id) {
                     if let Some(job_run_state) = self.job_run_state.get_mut(job_id) {
-                        if job_run_state.version == u32::MAX {
-                            job_run_state.version = 0;
-                        } else {
-                            job_run_state.version += 1;
-                        }
+                        self.schedule_version += 1;
+                        job_run_state.version = self.schedule_version;
                         job_run_state.next_active = true;
                         //上次完成时间
                         if job_run_state.last_finish_time == 0 {
@@ -863,6 +866,41 @@ mod tests {
     use crate::task::model::enum_type::TaskStatusType;
     use crate::task::model::task::JobTaskInfo;
     use std::sync::Arc;
+
+    #[test]
+    fn resuming_invalidates_the_trigger_queued_before_pause() {
+        use crate::common::datetime_utils::now_second_u32;
+        use crate::job::model::{
+            enum_type::ScheduleType,
+            job::{JobInfo, JobParam},
+        };
+
+        let mut manager = ScheduleManager::new(Some(0));
+        manager.local_is_master = true;
+        let job = JobInfo::from(JobParam {
+            id: Some(1),
+            schedule_type: Some(ScheduleType::Cron),
+            cron_value: Some(Arc::new("0 0 0 1 * *".into())),
+            ..Default::default()
+        });
+        manager.update_job(Arc::new(job.clone()));
+        let due = manager.job_run_state[&1].next_trigger_time;
+        assert!(due > now_second_u32());
+        manager.update_job(Arc::new(JobInfo {
+            enable: false,
+            ..job.clone()
+        }));
+        manager.update_job(Arc::new(job));
+        assert_eq!(manager.job_run_state[&1].next_trigger_time, due);
+        let queued = manager.active_time_set.timeout(u64::from(due));
+        assert_eq!(
+            queued
+                .iter()
+                .filter(|trigger| { trigger.version == manager.job_run_state[&1].version })
+                .count(),
+            1
+        );
+    }
 
     fn task(
         task_id: u64,
